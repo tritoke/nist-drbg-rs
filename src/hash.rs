@@ -1,5 +1,5 @@
 use core::marker::PhantomData;
-use digest::{Digest, OutputSizeUser};
+use digest::{Digest, OutputSizeUser, typenum::Unsigned};
 
 use crate::arithmetic::{add_into, increment};
 use crate::{Drbg, Policy, PredictionResistance, SeedError, hash_security_size};
@@ -53,15 +53,17 @@ impl From<crate::Policy> for HashDrbgPolicy {
 
 impl HashDrbgPolicy {
     fn reseed_limit(&self) -> u64 {
-        // When prediction resistance is enabled, a reseed is forced after every
-        // call to generate, which is the same as a max-limit of 2 for our code
+        // The reseed counter starts at 1 and generate fails once it exceeds this limit,
+        // so a limit of N allows exactly N calls to generate between reseeds. When
+        // prediction resistance is enabled, a reseed is forced after every call to
+        // generate, which is a limit of 1
         if self.prediction_resistance() == PredictionResistance::Enabled {
-            return 2;
+            return 1;
         }
         self.policy
             .reseed_limit
             .unwrap_or(HASH_NIST_RESEED_INTERVAL)
-            .clamp(2, HASH_MAX_RESEED_INTERVAL)
+            .clamp(1, HASH_MAX_RESEED_INTERVAL)
     }
 
     fn prediction_resistance(&self) -> PredictionResistance {
@@ -76,6 +78,20 @@ impl<H: Digest, const SEEDLEN: usize> HashDrbg<H, SEEDLEN> {
         personalization_string: &[u8],
         policy: Policy,
     ) -> Result<Self, SeedError> {
+        // seedlen is 440 bits for outlen <= 256 and 888 bits otherwise, from
+        // NIST SP 800-90A Rev. 1 table 2
+        const {
+            assert!(
+                SEEDLEN
+                    == if H::OutputSize::USIZE <= 32 {
+                        440 / 8
+                    } else {
+                        888 / 8
+                    },
+                "HashDrbg SEEDLEN must be 440 bits for outlen <= 256 and 888 bits otherwise"
+            )
+        };
+
         // Check that the entropy has the minimum length
         if entropy.len() < hash_security_size::<H>() {
             return Err(SeedError::InsufficientEntropy);
