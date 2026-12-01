@@ -14,6 +14,9 @@ documentation = "https://docs.rs/nist-drbg-rs"
 repository = "https://github.com/tritoke/nist-drbg-rs"
 exclude = ["/assets", "/tests/test_kat.rs", "/.github"]
 
+[workspace]
+members = ["nist-drbg-py"]
+
 [features]
 default = ["hash-drbg", "hmac-drbg", "ctr-drbg"]
 hash-drbg = ["sha1", "sha2"]
