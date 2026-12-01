@@ -1,6 +1,6 @@
 [package]
 name = "nist-drbg-rs"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 keywords = ["drbg", "csprng", "nist"]
@@ -10,7 +10,7 @@ authors = [
     "Giacomo Pope <giacomopope@gmail.com>",
 ]
 description = "Implementation of NIST SP 800-90A Rev. 1 for Deterministic Random Bit Generators"
-documentation = "https://docs.rs/nist-drbg-rs/0.1.0/nist_drbg_rs"
+documentation = "https://docs.rs/nist-drbg-rs"
 repository = "https://github.com/tritoke/nist-drbg-rs"
 
 [features]
@@ -22,8 +22,8 @@ hmac-drbg = ["hmac-sha1", "hmac-sha2"]
 hmac-sha1 = ["dep:hmac", "dep:sha1", "dep:digest"]
 hmac-sha2 = ["dep:hmac", "dep:sha2", "dep:digest"]
 ctr-drbg = ["aes-ctr", "tdea-ctr"]
-aes-ctr = ["dep:aes"]
-tdea-ctr = ["dep:des"]
+aes-ctr = ["dep:aes", "dep:cipher"]
+tdea-ctr = ["dep:des", "dep:cipher"]
 
 [dependencies]
 digest = { version = "0.10", optional = true }
@@ -32,6 +32,7 @@ sha2 = { version = "0.10", default-features = false, optional = true }
 hmac = { version = "0.12", optional = true, features = ["reset"] }
 aes = { version = "0.8", optional = true }
 des = { version = "0.8", optional = true }
+cipher = { version = "0.4", optional = true }
 rand_core = "0.9.3"
 
 [dev-dependencies]

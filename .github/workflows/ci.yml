@@ -18,6 +18,12 @@ jobs:
     - name: Run cargo fmt
       run: cargo fmt --all -- --check
     - name: Run cargo clippy
-      run: cargo clippy -- -D warnings
+      run: cargo clippy --workspace --all-targets -- -D warnings
+    - name: Check feature combinations
+      run: |
+        for features in "" sha1 sha2 hmac-sha1 hmac-sha2 aes-ctr tdea-ctr hash-drbg hmac-drbg ctr-drbg; do
+          echo "Checking features: [$features]"
+          cargo clippy -p nist-drbg-rs --no-default-features --features "$features" -- -D warnings
+        done
     - name: Run cargo test
       run: cargo test --verbose

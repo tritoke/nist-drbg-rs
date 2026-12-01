@@ -25,10 +25,10 @@ pub const HMAC_MAX_RESEED_INTERVAL: u64 = 1 << 48;
 pub const HMAC_NIST_RESEED_INTERVAL: u64 = 10_000;
 
 pub struct HmacDrbg<H: Mac + KeyInit + FixedOutputReset> {
-    // key - Value of `seedlen` bits
+    // key - Value of `outlen` bits
     key: GenericArray<u8, H::OutputSize>,
 
-    // V - Value of `seedlen` bits
+    // V - Value of `outlen` bits
     value: GenericArray<u8, H::OutputSize>,
 
     // the number of requests for bits received since the last (re)seeding
@@ -53,15 +53,17 @@ impl From<crate::Policy> for HmacDrbgPolicy {
 
 impl HmacDrbgPolicy {
     fn reseed_limit(&self) -> u64 {
-        // When prediction resistance is enabled, a reseed is forced after every
-        // call to generate, which is the same as a max-limit of 2 for our code
+        // The reseed counter starts at 1 and generate fails once it exceeds this limit,
+        // so a limit of N allows exactly N calls to generate between reseeds. When
+        // prediction resistance is enabled, a reseed is forced after every call to
+        // generate, which is a limit of 1
         if self.prediction_resistance() == PredictionResistance::Enabled {
-            return 2;
+            return 1;
         }
         self.policy
             .reseed_limit
             .unwrap_or(HMAC_NIST_RESEED_INTERVAL)
-            .clamp(2, HMAC_MAX_RESEED_INTERVAL)
+            .clamp(1, HMAC_MAX_RESEED_INTERVAL)
     }
 
     fn prediction_resistance(&self) -> PredictionResistance {
