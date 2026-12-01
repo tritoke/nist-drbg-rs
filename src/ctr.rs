@@ -1,11 +1,16 @@
 use core::marker::PhantomData;
 
-use aes::cipher::{
-    BlockCipher, BlockEncrypt, BlockSizeUser, KeyInit, KeySizeUser,
-    generic_array::GenericArray,
-    typenum::{U8, U21, U24},
+use cipher::{
+    BlockCipher, BlockEncrypt, BlockSizeUser, KeyInit, KeySizeUser, generic_array::GenericArray,
+    typenum::Unsigned,
 };
+
+#[cfg(feature = "aes-ctr")]
 use aes::{Aes128, Aes192, Aes256};
+
+#[cfg(feature = "tdea-ctr")]
+use cipher::typenum::{U8, U21, U24};
+#[cfg(feature = "tdea-ctr")]
 use des::TdesEde3;
 
 use crate::arithmetic::increment;
@@ -83,15 +88,17 @@ impl<L: CtrModeLimits> From<crate::Policy> for CtrDrbgPolicy<L> {
 
 impl<L: CtrModeLimits> CtrDrbgPolicy<L> {
     fn reseed_limit(&self) -> u64 {
-        // When prediction resistance is enabled, a reseed is forced after every
-        // call to generate, which is the same as a max-limit of 2 for our code
+        // The reseed counter starts at 1 and generate fails once it exceeds this limit,
+        // so a limit of N allows exactly N calls to generate between reseeds. When
+        // prediction resistance is enabled, a reseed is forced after every call to
+        // generate, which is a limit of 1
         if self.prediction_resistance() == PredictionResistance::Enabled {
-            2
+            1
         } else {
             self.policy
                 .reseed_limit
                 .unwrap_or(L::DEFAULT_RESEED_INTERVAL)
-                .clamp(2, L::MAX_RESEED_INTERVAL)
+                .clamp(1, L::MAX_RESEED_INTERVAL)
         }
     }
 
@@ -163,6 +170,14 @@ impl<C: BlockCipher + KeyInit + BlockEncrypt, L: CtrModeLimits, const SEEDLEN: u
         personalization_string: &[u8],
         policy: Policy,
     ) -> Result<Self, SeedError> {
+        // seedlen = keylen + blocklen, from NIST SP 800-90A Rev. 1 table 3
+        const {
+            assert!(
+                SEEDLEN == C::KeySize::USIZE + C::BlockSize::USIZE,
+                "CtrDrbg SEEDLEN must equal the key length plus the block length"
+            )
+        };
+
         let mut seed_material: [u8; SEEDLEN] = [0; SEEDLEN];
 
         // When a derivation function is used then the entropy input is
@@ -174,7 +189,7 @@ impl<C: BlockCipher + KeyInit + BlockEncrypt, L: CtrModeLimits, const SEEDLEN: u
             ctr_drbg_df::<C, SEEDLEN>(
                 &[entropy, nonce, personalization_string],
                 &mut seed_material[..],
-            );
+            )?;
         }
         // Otherwise seed_material = entropy ^ pad(personalization_string)
         else {
@@ -199,7 +214,7 @@ impl<C: BlockCipher + KeyInit + BlockEncrypt, L: CtrModeLimits, const SEEDLEN: u
         Ok(ctr_drbg)
     }
 
-    // Auxiliary function in section 10.1.2.2
+    // Auxiliary function in section 10.2.1.2
     fn ctr_drbg_update(&mut self, provided_data: &[u8]) {
         // Buffer to fill with update bytes
         let mut tmp: [u8; SEEDLEN] = [0; SEEDLEN];
@@ -268,7 +283,7 @@ impl<C: BlockCipher + KeyInit + BlockEncrypt, L: CtrModeLimits, const SEEDLEN: u
             }
 
             // Compute the seed material from the derivation function and user supplied entropy
-            ctr_drbg_df::<C, SEEDLEN>(&[entropy, additional_input], &mut seed_material[..]);
+            ctr_drbg_df::<C, SEEDLEN>(&[entropy, additional_input], &mut seed_material[..])?;
         }
         // Otherwise, seed_material is computed via a XOR with the entropy and strict
         // length requirements are made.
@@ -338,7 +353,7 @@ impl<C: BlockCipher + KeyInit + BlockEncrypt, L: CtrModeLimits, const SEEDLEN: u
                         requested_size: additional_input.len() as u64,
                     });
                 }
-                ctr_drbg_df::<C, SEEDLEN>(&[additional_input], &mut seed_material[..]);
+                ctr_drbg_df::<C, SEEDLEN>(&[additional_input], &mut seed_material[..])?;
             }
             // Otherwise we simply pad the additional input to the length of the seed
             else {
@@ -393,7 +408,7 @@ impl<C: BlockCipher + KeyInit + BlockEncrypt, L: CtrModeLimits, const SEEDLEN: u
 }
 
 /// Auxiliary function to determine security strength as per SP 800-57 from
-/// the keysize for hash and hmac based drbg
+/// the key and block size of the block cipher used for ctr based drbg
 fn block_cipher_security_size<C: BlockSizeUser + KeySizeUser>() -> usize {
     // For AES, the key size is the same as the security size,
     // For TDEA we have 21 byte keys but only 112 bits of security,
@@ -408,7 +423,17 @@ fn block_cipher_security_size<C: BlockSizeUser + KeySizeUser>() -> usize {
 fn ctr_drbg_df<C: BlockCipher + KeyInit + BlockEncrypt, const SEEDLEN: usize>(
     seed_material: &[&[u8]],
     out: &mut [u8],
-) {
+) -> Result<(), SeedError> {
+    // The length of the input string L is encoded as a 32-bit integer, so the
+    // combined length of the seed material must fit in a u32
+    let input_len: u64 = seed_material.iter().map(|block| block.len() as u64).sum();
+    if input_len > u32::MAX as u64 {
+        return Err(SeedError::LengthError {
+            max_size: u32::MAX as u64,
+            requested_size: input_len,
+        });
+    }
+
     /*
      * This first block of code is to make: S = L || N || input || 0x80 || 0x00 ... 0x00
      * however, we don't know the length of the input at compile time, so instead of allocating
@@ -471,6 +496,8 @@ fn ctr_drbg_df<C: BlockCipher + KeyInit + BlockEncrypt, const SEEDLEN: usize>(
             out[lower..].copy_from_slice(&ct[..outsz - lower]);
         }
     }
+
+    Ok(())
 }
 
 /// Helper function which computes A = A XOR B
@@ -621,42 +648,51 @@ impl CtrModeLimits for TdeaLimits {
     const MAX_OUTPUT: u64 = 1024;
 }
 /// A wrapper around des::TdesEde3 which supports a key without parity bits
+#[cfg(feature = "tdea-ctr")]
 pub struct TdesEde3ShortKey(TdesEde3);
 
 /* BlockCipher + KeyInit + BlockEncrypt */
 
+#[cfg(feature = "tdea-ctr")]
 impl BlockSizeUser for TdesEde3ShortKey {
     type BlockSize = U8;
 }
 
+#[cfg(feature = "tdea-ctr")]
 impl BlockCipher for TdesEde3ShortKey {}
 
+#[cfg(feature = "tdea-ctr")]
 impl KeySizeUser for TdesEde3ShortKey {
     type KeySize = U21;
 }
 
+#[cfg(feature = "tdea-ctr")]
 impl KeyInit for TdesEde3ShortKey {
-    fn new(key: &digest::Key<Self>) -> Self {
+    fn new(key: &cipher::Key<Self>) -> Self {
         let mut wide_key: GenericArray<u8, U24> = GenericArray::default();
         derive_tdea_key(key, &mut wide_key);
         Self(TdesEde3::new(&wide_key))
     }
 }
 
+#[cfg(feature = "tdea-ctr")]
 impl BlockEncrypt for TdesEde3ShortKey {
-    fn encrypt_with_backend(&self, f: impl aes::cipher::BlockClosure<BlockSize = Self::BlockSize>) {
+    fn encrypt_with_backend(&self, f: impl cipher::BlockClosure<BlockSize = Self::BlockSize>) {
         self.0.encrypt_with_backend(f);
     }
 }
 
 /// Auxiliary function to compute and set parity bits of TDEA key
+#[cfg(feature = "tdea-ctr")]
 fn derive_tdea_key(in_key: &GenericArray<u8, U21>, out_key: &mut GenericArray<u8, U24>) {
     derive_des_key(&mut out_key[..8], &in_key[..7]);
     derive_des_key(&mut out_key[8..16], &in_key[7..14]);
     derive_des_key(&mut out_key[16..24], &in_key[14..21]);
 }
 
-/// Auxiliary function to compute and set parity bits of DES key
+/// Auxiliary function to expand a 56-bit key into a 64-bit DES key, placing
+/// 7 key bits in the top of each byte and setting the lowest bit for odd parity
+#[cfg(feature = "tdea-ctr")]
 fn derive_des_key(out_key: &mut [u8], in_key: &[u8]) {
     // First set key as a u64 to extract out 7-bit chunks
     let mut k = u64::from_be_bytes([
@@ -669,10 +705,11 @@ fn derive_des_key(out_key: &mut [u8], in_key: &[u8]) {
     // Set the 8 bytes of the out key with 7-bits from the key and one
     // parity bit
     for i in 0..8 {
-        let key_byte = k as u8;
+        let key_bits = (k as u8) & !1;
         k >>= 7;
-        let parity_bit = (key_byte.count_ones() & 1) as u8;
-        out_key[7 - i] = parity_bit | (key_byte & !1);
+        // Choose the lowest bit so the byte has an odd number of set bits
+        let parity_bit = (key_bits.count_ones() & 1 == 0) as u8;
+        out_key[7 - i] = key_bits | parity_bit;
     }
 }
 
@@ -688,3 +725,30 @@ pub type AesCtr192Drbg = super::CtrDrbg<Aes192, AesLimits, { 24 + 16 }>;
 
 #[cfg(feature = "aes-ctr")]
 pub type AesCtr256Drbg = super::CtrDrbg<Aes256, AesLimits, { 32 + 16 }>;
+
+#[cfg(all(test, feature = "tdea-ctr"))]
+mod tests {
+    use super::derive_des_key;
+
+    #[test]
+    fn test_derive_des_key_parity() {
+        for seed in 0u64..1000 {
+            // Simple LCG so we cover a spread of key bytes
+            let x = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let in_key: [u8; 7] = x.to_be_bytes()[1..].try_into().unwrap();
+            let mut out_key = [0u8; 8];
+            derive_des_key(&mut out_key, &in_key);
+
+            // Every byte has odd parity
+            assert!(out_key.iter().all(|b| b.count_ones() % 2 == 1));
+
+            // The top 7 bits of each byte are the 56 bits of the input key
+            let packed = out_key
+                .iter()
+                .fold(0u64, |acc, b| (acc << 7) | (b >> 1) as u64);
+            assert_eq!(packed.to_be_bytes()[1..], in_key);
+        }
+    }
+}

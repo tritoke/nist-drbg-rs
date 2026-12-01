@@ -1,6 +1,7 @@
 /// Compute a + b + c where a, b < 256 and c = 0 or 1
 /// The max value is 2*255 + 1 = 256 + 255 which can be represented
 /// as a u8 with one additional bit to detect if there was an overflow
+#[cfg(any(feature = "sha1", feature = "sha2"))]
 #[inline]
 const fn carrying_add(x: u8, y: u8, carry: bool) -> (u8, bool) {
     let (a, b) = x.overflowing_add(y);
@@ -28,6 +29,7 @@ pub fn increment(a: &mut [u8]) {
 /// a computing ai + bi + c, where c is a carry bit which tracks any
 /// overflow during additions. Carry after the sum of the bottom byte
 /// is ignored due to the modulus
+#[cfg(any(feature = "sha1", feature = "sha2"))]
 pub fn add_into(a: &mut [u8], b: &[u8]) {
     let mut carry = false;
     let a_len = a.len();

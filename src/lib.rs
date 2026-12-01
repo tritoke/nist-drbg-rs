@@ -33,10 +33,21 @@
 #![no_std]
 
 use core::{error::Error, fmt::Display};
+#[cfg(any(
+    feature = "sha1",
+    feature = "sha2",
+    feature = "hmac-sha1",
+    feature = "hmac-sha2"
+))]
 use digest::OutputSizeUser;
 
-// Should we feature lock this? We don't need it for Hmac, but will for Hash
-// and CTR
+// Big-endian arithmetic is needed by Hash and CTR DRBG, but not HMAC DRBG
+#[cfg(any(
+    feature = "sha1",
+    feature = "sha2",
+    feature = "aes-ctr",
+    feature = "tdea-ctr"
+))]
 pub(crate) mod arithmetic;
 
 #[cfg(any(feature = "sha1", feature = "sha2"))]
@@ -114,6 +125,12 @@ impl Error for SeedError {}
 
 /// Auxiliary function to determine security strength as per SP 800-57 from
 /// the digest size for hash and hmac based drbg
+#[cfg(any(
+    feature = "sha1",
+    feature = "sha2",
+    feature = "hmac-sha1",
+    feature = "hmac-sha2"
+))]
 fn hash_security_size<H: OutputSizeUser>() -> usize {
     let digest_size = H::output_size();
     if digest_size <= 20 {
@@ -211,7 +228,7 @@ pub enum PredictionResistance {
 impl Policy {
     /// Set the maximum number of generate calls permitted before a reseed is required.
     ///
-    /// The value is clamped to the range `[2, MAX_RESEED_INTERVAL]` for the chosen
+    /// The value is clamped to the range `[1, MAX_RESEED_INTERVAL]` for the chosen
     /// DRBG mechanism. If not set, the NIST recommended interval for the mechanism
     /// is used. Has no effect when [`PredictionResistance::Enabled`] is set, since
     /// reseeding is forced after every generate call regardless.

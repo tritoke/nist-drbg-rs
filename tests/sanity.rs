@@ -1,5 +1,5 @@
 use nist_drbg_rs::{AesCtr128Drbg, HmacSha1Drbg, Sha1Drbg, TdeaCtrDrbg};
-use nist_drbg_rs::{Drbg, Policy};
+use nist_drbg_rs::{Drbg, Policy, PredictionResistance};
 
 use hex_lit::hex;
 
@@ -157,4 +157,57 @@ fn test_aes_ctr_df_ps() {
     let _ = drbg.generate(&mut buf);
     let _ = drbg.generate(&mut buf);
     assert_eq!(buf, returned_bytes);
+}
+
+/// Count the number of successful calls to generate before a reseed is required
+fn generates_until_reseed(drbg: &mut dyn Drbg) -> u64 {
+    let mut buf = [0u8; 16];
+    let mut count = 0;
+    while drbg.generate(&mut buf).is_ok() {
+        count += 1;
+        assert!(count <= 1000, "reseed was never required");
+    }
+    count
+}
+
+#[test]
+fn test_prediction_resistance_forces_reseed_after_every_generate() {
+    let policy = Policy::default().with_prediction_resistance(PredictionResistance::Enabled);
+    let entropy = [1u8; 29];
+    let nonce = [2u8; 16];
+    let drbgs: [Box<dyn Drbg>; 4] = [
+        Box::new(Sha1Drbg::new(&entropy, &nonce, &[], policy).unwrap()),
+        Box::new(HmacSha1Drbg::new(&entropy, &nonce, &[], policy).unwrap()),
+        Box::new(AesCtr128Drbg::new_with_df(&entropy, &nonce, &[], policy).unwrap()),
+        Box::new(TdeaCtrDrbg::new(&entropy, &[], policy).unwrap()),
+    ];
+    for mut drbg in drbgs {
+        // One generate is allowed after instantiation and after every reseed
+        assert_eq!(generates_until_reseed(drbg.as_mut()), 1);
+        for _ in 0..3 {
+            drbg.reseed(&entropy).unwrap();
+            assert_eq!(generates_until_reseed(drbg.as_mut()), 1);
+        }
+    }
+}
+
+#[test]
+fn test_reseed_limit() {
+    let entropy = [1u8; 29];
+    let nonce = [2u8; 16];
+    // A limit of N allows exactly N generates, and the limit is clamped to at least 1
+    for (limit, expected) in [(0, 1), (1, 1), (2, 2), (5, 5)] {
+        let policy = Policy::default().with_reseed_limit(limit);
+        let drbgs: [Box<dyn Drbg>; 4] = [
+            Box::new(Sha1Drbg::new(&entropy, &nonce, &[], policy).unwrap()),
+            Box::new(HmacSha1Drbg::new(&entropy, &nonce, &[], policy).unwrap()),
+            Box::new(AesCtr128Drbg::new_with_df(&entropy, &nonce, &[], policy).unwrap()),
+            Box::new(TdeaCtrDrbg::new(&entropy, &[], policy).unwrap()),
+        ];
+        for mut drbg in drbgs {
+            assert_eq!(generates_until_reseed(drbg.as_mut()), expected);
+            drbg.reseed(&entropy).unwrap();
+            assert_eq!(generates_until_reseed(drbg.as_mut()), expected);
+        }
+    }
 }
