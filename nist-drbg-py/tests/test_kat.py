@@ -2,6 +2,7 @@ import unittest
 from pathlib import Path
 
 from nist_drbg_py import (
+    ReseedRequiredError,
     Sha1Drbg,
     Sha224Drbg,
     Sha512_224Drbg,
@@ -109,8 +110,24 @@ def create_drbg(name, question, info):
     drbg = CTR_DRBGS[cipher]
     if mode == "use df":
         return drbg(entropy, nonce, pers, prediction_resistance=pr)
-    assert mode == "no df"
+    if mode != "no df":
+        raise ValueError(f"Unexpected CTR mode: {mode!r}")
+    # Without a derivation function there is no nonce, so make sure we never drop one
+    if nonce:
+        raise ValueError("Nonce provided for CTR DRBG without a derivation function")
     return drbg.without_df(entropy, pers, prediction_resistance=pr)
+
+
+def expected_algorithms(name):
+    """
+    The algorithm names which must appear in each KAT file, so that every
+    class (and both CTR modes) is tested
+    """
+    if name == "Hash":
+        return set(HASH_DRBGS)
+    if name == "HMAC":
+        return set(HMAC_DRBGS)
+    return {f"{cipher} {mode}" for cipher in CTR_DRBGS for mode in ("use df", "no df")}
 
 
 class TestDrbgKAT(unittest.TestCase):
@@ -119,10 +136,11 @@ class TestDrbgKAT(unittest.TestCase):
         reseed = "pr_false" in kat_type
 
         with open(ASSETS / kat_type / f"{name}_DRBG.rsp") as f:
-            blocks = f.read().split("\n\n")
+            contents = f.read()
+        blocks = contents.split("\n\n")
 
         info = None
-        count = 0
+        tested = {}
         for block in blocks:
             # Ignore the metadata or empty blocks
             if not block or block.startswith("#"):
@@ -167,15 +185,23 @@ class TestDrbgKAT(unittest.TestCase):
                     drbg.generate(out_len)
                     drbg.reseed(pr_2, add_2)
                     out = drbg.generate(out_len)
+
+                    # Prediction resistance must force a reseed before generating again
+                    with self.assertRaises(ReseedRequiredError):
+                        drbg.generate(out_len)
                 else:
                     drbg.generate(out_len, add_1)
                     out = drbg.generate(out_len, add_2)
 
                 self.assertEqual(out, question["ReturnedBits"])
-            count += 1
 
-        # Make sure we actually tested something
-        self.assertGreater(count, 0)
+            algorithm = info["AlgorithmName"]
+            tested[algorithm] = tested.get(algorithm, 0) + 1
+
+        # Make sure no vectors were silently skipped: every algorithm in the file was
+        # tested and the number of tests matches the number of vectors in the file
+        self.assertEqual(set(tested), expected_algorithms(name))
+        self.assertEqual(sum(tested.values()), contents.count("\nCOUNT = "))
 
     def test_hash_kat_no_reseed(self):
         self.run_kat_test("drbgvectors_no_reseed", "Hash")
