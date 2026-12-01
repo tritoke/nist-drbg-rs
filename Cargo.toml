@@ -12,6 +12,7 @@ authors = [
 description = "Implementation of NIST SP 800-90A Rev. 1 for Deterministic Random Bit Generators"
 documentation = "https://docs.rs/nist-drbg-rs"
 repository = "https://github.com/tritoke/nist-drbg-rs"
+exclude = ["/assets", "/tests/test_kat.rs", "/.github"]
 
 [features]
 default = ["hash-drbg", "hmac-drbg", "ctr-drbg"]
